@@ -1,0 +1,79 @@
+zatím uděláno jen cvicný doma
+
+const unsigned long NIGHT_WAKE_TIME = 5000;      // 5 sekund - pod toto dát do podtím
+
+// ==== po aktivaci budíku přes web se dispej na 5s rozsvítí====
+bool alarmEnableWakeActive = false;
+unsigned long alarmEnableWakeUntil = 0;
+const unsigned long ALARM_ENABLE_WAKE_TIME = 5000; // 5 sekund na plný jas
+
+
+
+tohle změnit z původního
+// ==== ovladání budíku z webu ====
+void handleAlarmControl() {
+  // zapnutí / vypnutí
+  if (server.hasArg("enable")) {
+    bool enable = server.arg("enable") == "1";
+    alarm1.enabled = enable;
+
+    // 5s rozsvícení displeje při zapnutí i deaktivaci z webu
+    alarmEnableWakeActive = true;
+    alarmEnableWakeUntil = millis() + ALARM_ENABLE_WAKE_TIME;
+
+    // 🔴 pokud web vypíná alarm → reset stavů buzení (bez zablokování 5s rozsvícení)
+    if (!enable) {
+      alarmRunning = false;
+      wakeProcessActive = false;
+      snoozeActive = false;
+      snoozeCount = 0;
+      alarmBrightnessForced = false;
+      uiState = SHOW_TIME;
+      userIsSettingAlarm = false;
+      lastAlarmMinute = -1;
+      snoozeTriggeredThisCycle = false;
+      dfPlayer.stop();
+      dfPlayer.volume(0);
+    }
+
+    saveAlarm();
+    redraw = true;
+  }
+
+  // nastavení času HH:MM
+  if (server.hasArg("time")) {
+    String t = server.arg("time");
+    if (t.length() == 5 && t.charAt(2) == ':') {
+      alarm1.hour = t.substring(0, 2).toInt();
+      alarm1.minute = t.substring(3, 5).toInt();
+      saveAlarm();
+      redraw = true;
+    }
+  }
+
+  server.sendHeader("Connection", "close");
+  server.send(200, "text/plain", "OK");
+}
+
+void updateBrightnessForNightMode(struct tm& timeinfo) {   - za toto dát tohle
+
+  // 🔴 ALARM při zvonění má nejvyšší prioritu
+  if (alarmBrightnessForced) {
+    ledcWrite(BACKLIGHT_PIN, PWM_MAX);
+    return;
+  }
+
+  // 🌟 5s rozsvícení po zapnutí nebo deaktivaci budíku z webu
+  if (alarmEnableWakeActive) {
+    if (millis() < alarmEnableWakeUntil) {
+      ledcWrite(BACKLIGHT_PIN, PWM_MAX);
+      return;
+    } else {
+      alarmEnableWakeActive = false;
+    }
+  }
+
+po toto
+ bool active = false;
+
+
