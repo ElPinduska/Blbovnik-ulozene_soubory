@@ -1,0 +1,14 @@
+User_setup.h se musí vyměnit za původní určitě
+Pokud dojde při nahrávání k této chybě, je potřeba ještě vyměnit soubor TFT_eSPI_ESP32.c za ten co je složce:
+
+In file included from c:\Users\pitrb\OneDrive\Dokumenty\Arduino\libraries\TFT_eSPI\TFT_eSPI.cpp:24:
+
+c:\Users\pitrb\OneDrive\Dokumenty\Arduino\libraries\TFT_eSPI\Processors/TFT_eSPI_ESP32.c:40:36: error: 'VSPI_HOST' was not declared in this scope; did you mean 'SPI3_HOST'?
+
+40 | spi_host_device_t spi_host = VSPI_HOST;
+
+| ^~~~~~~~~
+
+| SPI3_HOST
+
+exit status 1
