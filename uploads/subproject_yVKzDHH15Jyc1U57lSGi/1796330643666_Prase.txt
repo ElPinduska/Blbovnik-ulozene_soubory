@@ -1,0 +1,303 @@
+#include <WiFi.h>
+#include <WebServer.h>
+#include "DFRobotDFPlayerMini.h"
+
+// ==========================================
+// NASTAVENÍ WI-FI A SÍTĚ
+// ==========================================
+const char* ssid = "TP-LINK_30FF7A";
+const char* password = "756123456";
+
+// Pevná IP adresa a nastavení sítě
+IPAddress local_IP(192, 168, 0, 236);
+IPAddress gateway(192, 168, 0, 1);    // Výchozí brána (většinou 192.168.0.1)
+IPAddress subnet(255, 255, 255, 0);
+IPAddress primaryDNS(8, 8, 8, 8);
+
+// ==========================================
+// NASTAVENÍ PINŮ A ČASŮ
+// ==========================================
+const int LED1_PIN = 25;
+const int LED2_PIN = 26;
+const int DF_RX_PIN = 16; // Připojit na TX DFPlayeru
+const int DF_TX_PIN = 17; // Připojit na RX DFPlayeru (přes 1k odpor)
+
+const unsigned long INITIAL_DELAY_MS = 5UL * 60UL * 1000UL;   // 5 minut čekání po startu
+const unsigned long TOTAL_DURATION_MS = 60UL * 60UL * 1000UL; // Celková doba běhu 1 hodina
+const unsigned long BLINK_DURATION_MS = 4000UL;               // Jak dlouho blikají LED při zvuku (4 sekundy)
+const int VOLUME = 25;                                        // Hlasitost DFPlayeru (0 až 30)
+
+// ==========================================
+// GLOBÁLNÍ PROMĚNNÉ
+// ==========================================
+WebServer server(80);
+HardwareSerial mySoftwareSerial(2); // Použijeme hardwarový Serial2 na ESP32
+DFRobotDFPlayerMini myDFPlayer;
+
+enum State {
+  IDLE,           // Vypnuto / čeká na pokyn z webu
+  INITIAL_WAIT,   // Běží úvodních 5 minut ticha
+  PLAYING_ACTION, // Hraje zvuk a blikají LED
+  INTERVAL_WAIT   // Čekání 30, 60, 90 nebo 120 sekund mezi zvuky
+};
+
+State currentState = IDLE;
+bool dfReady = false;
+unsigned long programStartTime = 0;
+unsigned long stateStartTime = 0;
+unsigned long currentWaitDuration = 0;
+unsigned long lastBlinkTime = 0;
+bool ledToggle = false;
+int lastTrack = 0;
+
+// ==========================================
+// WEBOVÉ ROZHRANÍ (HTML)
+// ==========================================
+String getHTML() {
+  String statusText = "VYPNUTO (Připraveno)";
+  String statusColor = "#666";
+  String remainingInfo = "";
+
+  if (!dfReady) {
+    remainingInfo += "Upozornění: DFPlayer hlásí chybu (zkontrolujte SD kartu/zapojení).<br>";
+  }
+
+  if (currentState != IDLE) {
+    unsigned long elapsedTotal = millis() - programStartTime;
+    long remTotalSec = (TOTAL_DURATION_MS - elapsedTotal) / 1000;
+    if (remTotalSec < 0) remTotalSec = 0;
+
+    if (currentState == INITIAL_WAIT) {
+      long remInitSec = (INITIAL_DELAY_MS - (millis() - stateStartTime)) / 1000;
+      if (remInitSec < 0) remInitSec = 0;
+      statusText = "ČEKÁM ÚVODNÍCH 5 MINUT";
+      statusColor = "#e67e22";
+      remainingInfo += "První chrochtání za: " + String(remInitSec) + " s<br>";
+    } else if (currentState == PLAYING_ACTION) {
+      statusText = "PRÁVĚ CHROCHTÁ A BLIKÁ!";
+      statusColor = "#27ae60";
+    } else if (currentState == INTERVAL_WAIT) {
+      long remIntSec = (currentWaitDuration - (millis() - stateStartTime)) / 1000;
+      if (remIntSec < 0) remIntSec = 0;
+      statusText = "ČEKÁ NA DALŠÍ ZVUK";
+      statusColor = "#2980b9";
+      remainingInfo += "Další zvuk za: " + String(remIntSec) + " s<br>";
+    }
+    remainingInfo += "Automatické vypnutí za: " + String(remTotalSec / 60) + " min " + String(remTotalSec % 60) + " s";
+  }
+
+  String html = R"rawliteral(
+<!DOCTYPE html>
+<html lang="cs">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta http-equiv="refresh" content="5">
+  <title>Zlaté prasátko</title>
+  <style>
+    body { font-family: Arial, sans-serif; text-align: center; background: #1a1a2e; color: #fff; padding: 20px; }
+    .card { background: #16213e; border-radius: 15px; padding: 25px; max-width: 400px; margin: auto; box-shadow: 0 4px 15px rgba(0,0,0,0.5); }
+    h1 { color: #f1c40f; margin-bottom: 10px; }
+    .status { font-size: 1.2em; font-weight: bold; padding: 12px; border-radius: 8px; margin: 15px 0; background: )rawliteral" + statusColor + R"rawliteral(; }
+    .info { font-size: 0.95em; color: #bdc3c7; margin-bottom: 20px; line-height: 1.5; }
+    .btn { display: block; width: 100%; padding: 18px; font-size: 1.2em; font-weight: bold; border: none; border-radius: 10px; cursor: pointer; text-decoration: none; margin-bottom: 12px; box-sizing: border-box; }
+    .btn-start { background: #27ae60; color: white; }
+    .btn-stop { background: #c0392b; color: white; }
+    .btn-test { background: #f39c12; color: #1a1a2e; font-size: 1em; padding: 12px; }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <h1>🐷 Zlaté prasátko</h1>
+    <div class="status">)rawliteral" + statusText + R"rawliteral(</div>
+    <div class="info">)rawliteral" + remainingInfo + R"rawliteral(</div>
+    
+    <a href="/start" class="btn btn-start">▶ SPUSTIT PROGRAM</a>
+    <a href="/stop" class="btn btn-stop">⏹ OKAMŽITĚ VYPNOUT</a>
+    <hr style="border-color: #2c3e50; margin: 20px 0;">
+    <a href="/test" class="btn btn-test">🔊 Zkušební chrochtání (hned)</a>
+  </div>
+</body>
+</html>
+)rawliteral";
+  return html;
+}
+
+// ==========================================
+// OBSLUHA WEBOVÝCH POŽADAVKŮ
+// ==========================================
+void handleRoot() {
+  server.send(200, "text/html", getHTML());
+}
+
+void handleStart() {
+  programStartTime = millis();
+  stateStartTime = millis();
+  currentState = INITIAL_WAIT;
+  digitalWrite(LED1_PIN, LOW);
+  digitalWrite(LED2_PIN, LOW);
+  server.sendHeader("Location", "/");
+  server.send(303);
+}
+
+void handleStop() {
+  currentState = IDLE;
+  if (dfReady) {
+    myDFPlayer.stop();
+  }
+  digitalWrite(LED1_PIN, LOW);
+  digitalWrite(LED2_PIN, LOW);
+  server.sendHeader("Location", "/");
+  server.send(303);
+}
+
+void handleTest() {
+  int track = random(1, 4); // Vybere 1, 2 nebo 3
+  if (dfReady) {
+    myDFPlayer.playMp3Folder(track);
+  }
+  // Krátké probliknutí při testu
+  for (int i = 0; i < 6; i++) {
+    digitalWrite(LED1_PIN, i % 2 == 0);
+    digitalWrite(LED2_PIN, i % 2 != 0);
+    delay(250);
+  }
+  digitalWrite(LED1_PIN, LOW);
+  digitalWrite(LED2_PIN, LOW);
+  server.sendHeader("Location", "/");
+  server.send(303);
+}
+
+// ==========================================
+// POMOCNÉ FUNKCE PRO AKCE
+// ==========================================
+void triggerPigAction() {
+  currentState = PLAYING_ACTION;
+  stateStartTime = millis();
+  lastBlinkTime = millis();
+  ledToggle = true;
+
+  // Výběr náhodného zvuku (1 až 3) - snaží se neopakovat stejný hned po sobě
+  int track = random(1, 4);
+  if (track == lastTrack) {
+    track = (track % 3) + 1;
+  }
+  lastTrack = track;
+
+  if (dfReady) {
+    myDFPlayer.playMp3Folder(track);
+  }
+}
+
+void setNextRandomInterval() {
+  currentState = INTERVAL_WAIT;
+  stateStartTime = millis();
+  digitalWrite(LED1_PIN, LOW);
+  digitalWrite(LED2_PIN, LOW);
+
+  // Náhodný výběr ze 4 hodnot: 30, 60, 90 nebo 120 sekund
+  int intervals[] = {30, 60, 90, 120};
+  int chosenSeconds = intervals[random(0, 4)];
+  currentWaitDuration = chosenSeconds * 1000UL;
+}
+
+// ==========================================
+// SETUP A LOOP
+// ==========================================
+void setup() {
+  Serial.begin(115200);
+  
+  pinMode(LED1_PIN, OUTPUT);
+  pinMode(LED2_PIN, OUTPUT);
+  digitalWrite(LED1_PIN, LOW);
+  digitalWrite(LED2_PIN, LOW);
+
+  // Inicializace náhodného generátoru ze šumu nezapojeného pinu
+  randomSeed(analogRead(34));
+
+  // 1. Nejprve spustíme Wi-Fi a webový server
+  if (!WiFi.config(local_IP, gateway, subnet, primaryDNS)) {
+    Serial.println("Chyba konfigurace staticke IP!");
+  }
+
+  WiFi.begin(ssid, password);
+  Serial.print("Pripojovani k Wi-Fi");
+  unsigned long wifiStart = millis();
+  while (WiFi.status() != WL_CONNECTED && millis() - wifiStart < 20000) {
+    delay(500);
+    Serial.print(".");
+  }
+  Serial.println("\nPripojeno! IP adresa: " + WiFi.localIP().toString());
+
+  server.on("/", handleRoot);
+  server.on("/start", handleStart);
+  server.on("/stop", handleStop);
+  server.on("/test", handleTest);
+  server.begin();
+
+  // 2. Poté inicializujeme DFPlayer (bez čekání na potvrzení)
+  delay(1000);
+  mySoftwareSerial.begin(9600, SERIAL_8N1, DF_RX_PIN, DF_TX_PIN);
+  if (!myDFPlayer.begin(mySoftwareSerial, true, false)) {
+    dfReady = false;
+    Serial.println(F("Chyba DFPlayeru! Zkontroluj zapojeni a SD kartu."));
+  } else {
+    dfReady = true;
+    Serial.println(F("DFPlayer pripraven."));
+    myDFPlayer.volume(VOLUME);
+  }
+}
+
+void loop() {
+  server.handleClient();
+
+  if (currentState == IDLE) {
+    return; // Pokud program neběží, nic neděláme
+  }
+
+  unsigned long now = millis();
+
+  // 1. Kontrola celkového limitu 1 hodiny
+  if (now - programStartTime >= TOTAL_DURATION_MS) {
+    currentState = IDLE;
+    if (dfReady) {
+      myDFPlayer.stop();
+    }
+    digitalWrite(LED1_PIN, LOW);
+    digitalWrite(LED2_PIN, LOW);
+    return;
+  }
+
+  // 2. Řízení stavů programu
+  switch (currentState) {
+    case INITIAL_WAIT:
+      if (now - stateStartTime >= INITIAL_DELAY_MS) {
+        triggerPigAction();
+      }
+      break;
+
+    case PLAYING_ACTION:
+      // Střídavé blikání LED každých 250 ms
+      if (now - lastBlinkTime >= 250) {
+        lastBlinkTime = now;
+        ledToggle = !ledToggle;
+        digitalWrite(LED1_PIN, ledToggle ? HIGH : LOW);
+        digitalWrite(LED2_PIN, ledToggle ? LOW : HIGH);
+      }
+
+      // Po uplynutí doby blikání (4 s) přejdeme do čekání na další interval
+      if (now - stateStartTime >= BLINK_DURATION_MS) {
+        setNextRandomInterval();
+      }
+      break;
+
+    case INTERVAL_WAIT:
+      if (now - stateStartTime >= currentWaitDuration) {
+        triggerPigAction();
+      }
+      break;
+      
+    case IDLE:
+      break;
+  }
+}
