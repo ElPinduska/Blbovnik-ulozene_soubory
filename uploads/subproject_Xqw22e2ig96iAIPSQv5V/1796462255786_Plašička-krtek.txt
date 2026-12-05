@@ -1,0 +1,85 @@
+// u sebe mám výstup na 11, Arny a Evča na 5
+
+
+#include <LowPower.h>
+
+const int SledBAT = A0;     // měření baterie 1
+const int Bzuc      = 11;     // bzučák
+
+const float thresholdPodpeti  = 1.3;  // odpojit kvůli podpetí bat1 (ve skutečnosti napeti baterie 2,6V)
+
+void wakeUp() {
+  // prázdná – nutná pro interrupt
+}
+
+void setup() {
+  pinMode(Bzuc, OUTPUT);
+
+  randomSeed(analogRead(A7));			
+
+}
+
+void loop() {
+  // === MĚŘENÍ NAPĚTÍ ===
+  analogRead(SledBAT);			// probuzení a měření na slepo
+  delay(10);				// počkám 10 ms aby se nabil vnitřní kondenzátor, pač napětový delič má vysoké hodnoty a dýl trva nabití
+  int HodBAT = analogRead(SledBAT);
+
+
+  float napBAT = HodBAT * (3.3 / 1023.0);
+
+
+  // === AKCE PŘI SPRÁVNÉM NAPĚTÍ ===
+  if (napBAT >= thresholdPodpeti) {
+    int vyber = random(0, 6);
+
+    switch (vyber) {
+      case 0:
+        tone(Bzuc, 400);
+	delay(2000);
+	noTone(Bzuc);
+        break;
+
+      case 1:
+        digitalWrite(Bzuc, HIGH);
+	delay(2000); 
+	digitalWrite(Bzuc, LOW);
+        break;
+
+      case 2:
+        tone(Bzuc, 600);
+	delay(2000);
+	noTone(Bzuc);
+        break;
+
+      case 3:
+        for (int i = 140; i < 255; i++) {
+          analogWrite(Bzuc, i); delay(10);
+        }
+        for (int i = 255; i > 140; i--) {
+          analogWrite(Bzuc, i); delay(10);
+        }
+        digitalWrite(Bzuc, LOW);
+        break;
+
+      case 4:
+        tone(Bzuc, 500); 
+	delay(2000); 
+	noTone(Bzuc);
+        break;
+
+      case 5:
+        tone(Bzuc, 300);
+	delay(2000); 
+	noTone(Bzuc);
+        break;
+    }
+  } else {
+    digitalWrite(Bzuc, LOW);
+  }
+
+  // === USNUTÍ NA 8s ===
+  for (int i = 0; i < 2; i++)            //nastavení 16s (2x8s,Arduino jde uspat max na 8s,takže aby spalo 16s musí usnout 2x, dávat násobek osmi ve vteřináh)
+  LowPower.powerDown(SLEEP_8S, ADC_OFF, BOD_OFF);
+}
+
