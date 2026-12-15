@@ -1,0 +1,20 @@
+#EXTM3U
+#EXTINF:0,Sky Sports Main Event [UK]
+#EXTVLCOPT:network-caching=1000
+#EXTVLCOPT:deinterlace=-1
+#EXTVLCOPT:deinterlace-mode=bob
+eab7aeef0218ce8b0752e596e4792b69eda4df5e
+#EXTINF:0,CANAL+ SPORT
+#EXTVLCOPT:network-caching=1000
+#EXTVLCOPT:deinterlace=-1
+#EXTVLCOPT:deinterlace-mode=bob
+fc702b72e42792a13c1f531004c2df2ac8242b69
+#EXTINF:0, CANAL+ SPORT 2
+#EXTVLCOPT:network-caching=1000
+bfc8eb5d8ef61518f4b03c3a3c57f817b477d61a
+#EXTINF:0,JOJ Sport
+#EXTVLCOPT:network-caching=1000
+c4b4277061b1d2db78b6c6bb0713ca89dbed77a6
+#EXTINF:0, CANAL+ SPORT 3
+#EXTVLCOPT:network-caching=1000
+3a4e20dae3ded815d8e005c493bbf0867324ae2b
