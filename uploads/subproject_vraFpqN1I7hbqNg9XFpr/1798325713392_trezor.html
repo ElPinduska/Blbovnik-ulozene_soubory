@@ -1,0 +1,315 @@
+<!DOCTYPE html>
+<html lang="cs">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Trezor – Hesla a účty</title>
+<script src="https://www.gstatic.com/firebasejs/10.8.0/firebase-app-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.8.0/firebase-auth-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.8.0/firebase-firestore-compat.js"></script>
+<style>
+*{box-sizing:border-box;margin:0;padding:0;font-family:Inter,system-ui,sans-serif}
+body{background:#0f172a;color:#f8fafc;padding:16px;max-width:640px;margin:0 auto}
+h1{font-size:1.25rem;margin-bottom:14px}
+.box{background:#1e293b;border:1px solid #334155;border-radius:12px;padding:16px;margin-bottom:12px}
+input,textarea{width:100%;padding:11px;margin-bottom:10px;border-radius:8px;border:1px solid #334155;background:#0f172a;color:#f8fafc;font-size:1rem}
+button{padding:9px 14px;border-radius:8px;border:0;background:#334155;color:#fff;font-weight:600;cursor:pointer;font-size:.9rem}
+button.main{background:#38bdf8;color:#0f172a}
+button.danger{background:#ef4444}
+button:disabled{opacity:.6}
+.row{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+.muted{color:#94a3b8;font-size:.85rem;margin-bottom:10px;line-height:1.4}
+.val{overflow-wrap:anywhere;margin:4px 0}
+#msg{color:#fca5a5;min-height:20px;font-size:.9rem;margin-bottom:8px}
+[hidden]{display:none!important}
+</style>
+</head>
+<body>
+<h1>🔐 Hesla a účty</h1>
+<div id="msg" role="alert"></div>
+
+<form id="login" class="box" hidden>
+  <p class="muted">Účet trezoru (projekt blbovnik-trezor). Na každém zařízení se přihlašuje jednou.</p>
+  <input id="email" type="email" placeholder="E-mail" autocomplete="username" required>
+  <input id="accpass" type="password" placeholder="Heslo k účtu" autocomplete="current-password" required>
+  <button class="main">Přihlásit</button>
+</form>
+
+<form id="unlock" class="box" hidden>
+  <p class="muted" id="unlock-info"></p>
+  <input id="master" type="password" placeholder="Hlavní heslo trezoru" autocomplete="off" required>
+  <input id="master2" type="password" placeholder="Hlavní heslo znovu" autocomplete="off">
+  <div class="row"><button class="main" id="unlock-btn">Odemknout</button><button type="button" id="logout">Odhlásit účet</button></div>
+</form>
+
+<div id="vault" hidden>
+  <div class="row" style="margin-bottom:10px"><button class="main" id="add">+ Nový záznam</button><button id="lock">Zamknout</button></div>
+  <form id="edit" class="box" hidden autocomplete="off">
+    <input id="f-name" placeholder="Název (např. Seznam, Netflix)" required>
+    <input id="f-nick" placeholder="Nick / uživatelské jméno" autocapitalize="none">
+    <input id="f-mail" placeholder="E-mail" autocapitalize="none">
+    <input id="f-pass" type="password" placeholder="Heslo" autocomplete="new-password">
+    <div class="row" style="margin-bottom:10px"><button type="button" id="gen">Vygenerovat</button><button type="button" id="peek">Zobrazit</button></div>
+    <textarea id="f-note" placeholder="Poznámka" rows="3"></textarea>
+    <div class="row"><button class="main" id="save">Uložit</button><button type="button" id="cancel">Zrušit</button></div>
+  </form>
+  <input id="search" type="search" placeholder="Hledat…">
+  <div id="list"></div>
+</div>
+
+<script>
+const app = firebase.initializeApp({
+  apiKey: "AIzaSyCZUpeKtNkeRQLsu3YbOH-0TpFqGIvyCzk",
+  authDomain: "blbovnik-trezor.firebaseapp.com",
+  projectId: "blbovnik-trezor",
+  storageBucket: "blbovnik-trezor.firebasestorage.app",
+  messagingSenderId: "480909612798",
+  appId: "1:480909612798:web:d8997e3a3e4aab0eba37af"
+}, 'trezor');
+const auth = app.auth();
+const db = app.firestore();
+db.settings({ experimentalForceLongPolling: true });
+
+const ITERATIONS = 600000, MIN_MASTER = 14, IDLE_MS = 3 * 60000, HIDDEN_MS = 30000;
+const $ = id => document.getElementById(id);
+const enc = new TextEncoder(), dec = new TextDecoder();
+let key = null, meta = null, items = [], unsubscribe = null, editId = null, idleTimer = null, hiddenAt = 0, session = 0;
+
+const b64 = buf => btoa(String.fromCharCode(...new Uint8Array(buf)));
+const unb64 = str => Uint8Array.from(atob(str), c => c.charCodeAt(0));
+const msg = text => $('msg').textContent = text || '';
+const col = () => db.collection('users').doc(auth.currentUser.uid).collection('vault');
+const show = id => ['login', 'unlock', 'vault'].forEach(x => $(x).hidden = x !== id);
+
+async function deriveKey(password, salt, iterations) {
+  const base = await crypto.subtle.importKey('raw', enc.encode(password.normalize('NFC')), 'PBKDF2', false, ['deriveKey']);
+  return crypto.subtle.deriveKey({ name: 'PBKDF2', hash: 'SHA-256', salt, iterations }, base,
+    { name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt']);
+}
+async function encrypt(k, value) {
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const data = await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, k, enc.encode(JSON.stringify(value)));
+  return { iv: b64(iv), data: b64(data) };
+}
+async function decrypt(k, box) {
+  const plain = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: unb64(box.iv) }, k, unb64(box.data));
+  return JSON.parse(dec.decode(plain));
+}
+
+function errorText(err) {
+  if (err.code === 'permission-denied') return 'Přístup odepřen. Zkontrolujte pravidla Firestore.';
+  if (err.code === 'unavailable' || err.code === 'auth/network-request-failed') return 'Bez připojení k internetu.';
+  if (err.code === 'auth/too-many-requests') return 'Příliš mnoho pokusů. Zkuste to později.';
+  if (['auth/invalid-credential', 'auth/wrong-password', 'auth/user-not-found', 'auth/invalid-login-credentials'].includes(err.code)) return 'Nesprávný e-mail nebo heslo.';
+  return 'Chyba: ' + (err.code || err.message);
+}
+
+function lock() {
+  session++;
+  key = null; items = []; meta = null;
+  if (unsubscribe) { unsubscribe(); unsubscribe = null; }
+  clearTimeout(idleTimer);
+  $('list').textContent = ''; $('search').value = ''; $('master').value = ''; $('master2').value = '';
+  closeEdit();
+  if (auth.currentUser) prepareUnlock(); else show('login');
+}
+
+async function prepareUnlock() {
+  show('unlock');
+  $('unlock-btn').disabled = true;
+  $('unlock-info').textContent = 'Načítám…';
+  const mine = session;
+  try {
+    const doc = await col().doc('_meta').get({ source: 'server' });
+    if (mine !== session) return;
+    meta = doc.exists ? doc.data() : null;
+    $('master2').hidden = !!meta;
+    $('unlock-btn').textContent = meta ? 'Odemknout' : 'Vytvořit trezor';
+    $('unlock-info').textContent = meta ? 'Zadejte hlavní heslo trezoru.'
+      : `Zvolte hlavní heslo, aspoň ${MIN_MASTER} znaků. Nikam se neukládá. Když ho zapomenete, hesla už nikdo neobnoví.`;
+    $('unlock-btn').disabled = false;
+  } catch (err) {
+    if (mine !== session) return;
+    $('unlock-info').textContent = '';
+    msg(errorText(err));
+  }
+}
+
+$('unlock').onsubmit = async e => {
+  e.preventDefault();
+  msg('');
+  const password = $('master').value;
+  if (!meta) {
+    if (password.length < MIN_MASTER) return msg(`Heslo musí mít aspoň ${MIN_MASTER} znaků.`);
+    if (password !== $('master2').value) return msg('Hesla se neshodují.');
+  }
+  $('unlock-btn').disabled = true;
+  const mine = session;
+  try {
+    let k;
+    if (meta) {
+      k = await deriveKey(password, unb64(meta.salt), meta.iterations);
+      try { await decrypt(k, meta.check); }
+      catch (_) { $('unlock-btn').disabled = false; return msg('Nesprávné hlavní heslo.'); }
+    } else {
+      const salt = crypto.getRandomValues(new Uint8Array(16));
+      k = await deriveKey(password, salt, ITERATIONS);
+      const fresh = { salt: b64(salt), iterations: ITERATIONS, check: await encrypt(k, 'ok') };
+      const ref = col().doc('_meta');
+      // Nikdy nepřepsat existující trezor (např. založený mezitím na jiném zařízení).
+      await db.runTransaction(async t => {
+        if ((await t.get(ref)).exists) throw new Error('Trezor už existuje, otevřete ho znovu.');
+        t.set(ref, fresh);
+      });
+      meta = fresh;
+    }
+    if (mine !== session) return;
+    key = k;
+    $('master').value = ''; $('master2').value = '';
+    show('vault');
+    touch();
+    listen();
+  } catch (err) {
+    $('unlock-btn').disabled = false;
+    msg(errorText(err));
+  }
+};
+
+function listen() {
+  const mine = session;
+  unsubscribe = col().onSnapshot(async snap => {
+    const out = [];
+    let bad = 0;
+    for (const d of snap.docs) {
+      if (d.id === '_meta') continue;
+      try { out.push({ ...(await decrypt(key, d.data())), id: d.id }); } catch (_) { bad++; }
+    }
+    if (mine !== session) return;
+    items = out.sort((a, b) => a.name.localeCompare(b.name, 'cs'));
+    if (bad) msg(`Nepodařilo se rozšifrovat záznamů: ${bad}`);
+    render();
+  }, err => msg(errorText(err)));
+}
+
+function el(tag, text, cls) {
+  const node = document.createElement(tag);
+  if (text) node.textContent = text;
+  if (cls) node.className = cls;
+  return node;
+}
+function button(text, onClick, cls) {
+  const b = el('button', text, cls);
+  b.type = 'button';
+  b.onclick = onClick;
+  return b;
+}
+async function copy(value, b) {
+  try {
+    await navigator.clipboard.writeText(value);
+    const old = b.textContent;
+    b.textContent = 'Zkopírováno';
+    setTimeout(() => b.textContent = old, 1500);
+  } catch (_) { msg('Kopírování se nepodařilo.'); }
+}
+
+function render() {
+  const list = $('list'), q = $('search').value.toLowerCase();
+  list.textContent = '';
+  const found = items.filter(i => [i.name, i.nick, i.mail].join(' ').toLowerCase().includes(q));
+  if (!found.length) return list.append(el('p', 'Žádné záznamy.', 'muted'));
+  found.forEach(i => {
+    const card = el('div', '', 'box'), row = el('div', '', 'row'), pass = el('div', i.pass ? '••••••••' : '', 'val');
+    card.append(el('strong', i.name));
+    if (i.nick) card.append(el('div', i.nick, 'val'));
+    if (i.mail) card.append(el('div', i.mail, 'val'));
+    card.append(pass);
+    if (i.note) card.append(el('div', i.note, 'muted val'));
+    if (i.nick) row.append(button('Kopírovat nick', e => copy(i.nick, e.target)));
+    if (i.mail) row.append(button('Kopírovat e-mail', e => copy(i.mail, e.target)));
+    if (i.pass) {
+      row.append(button('Zobrazit', e => {
+        const hidden = e.target.textContent === 'Zobrazit';
+        pass.textContent = hidden ? i.pass : '••••••••';
+        e.target.textContent = hidden ? 'Skrýt' : 'Zobrazit';
+      }));
+      row.append(button('Kopírovat heslo', e => copy(i.pass, e.target), 'main'));
+    }
+    row.append(button('Upravit', () => openEdit(i)));
+    row.append(button('Smazat', () => {
+      if (confirm(`Smazat záznam „${i.name}“?`)) col().doc(i.id).delete().catch(err => msg(errorText(err)));
+    }, 'danger'));
+    card.append(row);
+    list.append(card);
+  });
+}
+
+const FIELDS = ['name', 'nick', 'mail', 'pass', 'note'];
+function openEdit(item) {
+  editId = item ? item.id : null;
+  FIELDS.forEach(f => $('f-' + f).value = item ? item[f] || '' : '');
+  $('f-pass').type = 'password';
+  $('edit').hidden = false;
+  scrollTo(0, 0);
+}
+function closeEdit() {
+  editId = null;
+  $('edit').reset();
+  $('f-pass').type = 'password';
+  $('edit').hidden = true;
+}
+$('add').onclick = () => openEdit(null);
+$('cancel').onclick = closeEdit;
+$('peek').onclick = () => $('f-pass').type = $('f-pass').type === 'password' ? 'text' : 'password';
+$('gen').onclick = () => {
+  const abc = 'abcdefghijkmnopqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789!#$%*+-=?@';
+  const limit = 256 - (256 % abc.length);
+  let out = '';
+  while (out.length < 20) {
+    const n = crypto.getRandomValues(new Uint8Array(1))[0];
+    if (n < limit) out += abc[n % abc.length];
+  }
+  $('f-pass').value = out;
+  $('f-pass').type = 'text';
+};
+$('edit').onsubmit = async e => {
+  e.preventDefault();
+  if (!key) return;
+  const value = {};
+  FIELDS.forEach(f => value[f] = $('f-' + f).value);
+  const ref = editId ? col().doc(editId) : col().doc();
+  $('save').disabled = true;
+  try {
+    const box = await encrypt(key, value);
+    await ref.set(box);
+    closeEdit();
+    msg('');
+  } catch (err) { msg(errorText(err)); }
+  $('save').disabled = false;
+};
+$('search').oninput = render;
+$('lock').onclick = () => { msg(''); lock(); };
+
+$('login').onsubmit = async e => {
+  e.preventDefault();
+  msg('');
+  try {
+    await auth.signInWithEmailAndPassword($('email').value.trim(), $('accpass').value);
+    $('accpass').value = '';
+  } catch (err) { msg(errorText(err)); }
+};
+$('logout').onclick = () => auth.signOut();
+auth.onAuthStateChanged(() => lock());
+
+function touch() {
+  clearTimeout(idleTimer);
+  if (key) idleTimer = setTimeout(lock, IDLE_MS);
+}
+['pointerdown', 'keydown', 'input', 'scroll'].forEach(ev => addEventListener(ev, touch, true));
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) hiddenAt = Date.now();
+  else if (key && Date.now() - hiddenAt > HIDDEN_MS) lock();
+  else touch();
+});
+</script>
+</body>
+</html>
